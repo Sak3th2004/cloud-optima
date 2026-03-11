@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -26,19 +27,22 @@ public class MetricService {
     private final ScalingEngine scalingEngine;
     private final CostOptimizationService costService;
     private final PineconeService pineconeService;
+    private final MongoTemplate mongoTemplate;
 
     public MetricService(CloudMetricRepository metricRepository,
                          ScalingEventRepository scalingEventRepository,
                          ForecastingEngine forecastingEngine,
                          ScalingEngine scalingEngine,
                          CostOptimizationService costService,
-                         PineconeService pineconeService) {
+                         PineconeService pineconeService,
+                         MongoTemplate mongoTemplate) {
         this.metricRepository = metricRepository;
         this.scalingEventRepository = scalingEventRepository;
         this.forecastingEngine = forecastingEngine;
         this.scalingEngine = scalingEngine;
         this.costService = costService;
         this.pineconeService = pineconeService;
+        this.mongoTemplate = mongoTemplate;
     }
 
     public CloudMetric ingest(MetricIngestRequest request) {
@@ -150,15 +154,27 @@ public class MetricService {
     public DashboardSummary getDashboardSummary() {
         long totalMetrics = metricRepository.count();
 
-        List<CloudMetric> allMetrics = metricRepository.findAll();
-        Set<String> uniqueResources = allMetrics.stream()
-                .map(CloudMetric::getResourceId)
-                .collect(Collectors.toSet());
+        List<String> resourceIds = getResourceIds();
+        Set<String> uniqueResources = new java.util.LinkedHashSet<>(resourceIds);
 
-        double avgCpu = allMetrics.stream().mapToDouble(CloudMetric::getCpuUtilization).average().orElse(0);
-        double avgMem = allMetrics.stream().mapToDouble(CloudMetric::getMemoryUtilization).average().orElse(0);
-        double peakCpu = allMetrics.stream().mapToDouble(CloudMetric::getCpuUtilization).max().orElse(0);
-        double peakMem = allMetrics.stream().mapToDouble(CloudMetric::getMemoryUtilization).max().orElse(0);
+        double avgCpu = 0, avgMem = 0, peakCpu = 0, peakMem = 0;
+        int sampleCount = 0;
+
+        for (String rid : uniqueResources) {
+            List<CloudMetric> recent = metricRepository.findTop100ByResourceIdOrderByTimestampDesc(rid);
+            for (CloudMetric m : recent) {
+                avgCpu += m.getCpuUtilization();
+                avgMem += m.getMemoryUtilization();
+                peakCpu = Math.max(peakCpu, m.getCpuUtilization());
+                peakMem = Math.max(peakMem, m.getMemoryUtilization());
+                sampleCount++;
+            }
+        }
+
+        if (sampleCount > 0) {
+            avgCpu /= sampleCount;
+            avgMem /= sampleCount;
+        }
 
         double totalCurrentCost = 0;
         double totalOptimizedCost = 0;
@@ -219,10 +235,13 @@ public class MetricService {
         return series;
     }
 
+    @SuppressWarnings("unchecked")
     public List<String> getResourceIds() {
-        return metricRepository.findAll().stream()
-                .map(CloudMetric::getResourceId)
-                .distinct()
+        List<String> ids = (List<String>) mongoTemplate.getCollection("cloud_metrics")
+                .distinct("resourceId", String.class)
+                .into(new ArrayList<>());
+        return ids.stream()
+                .filter(id -> id != null && !id.isBlank())
                 .sorted()
                 .toList();
     }

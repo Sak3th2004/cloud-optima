@@ -41,6 +41,12 @@ export default function App() {
   const [metricsPage, setMetricsPage] = useState(0);
   const [simulating, setSimulating] = useState(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'metrics'>('dashboard');
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3000);
+  };
 
   const refreshSummary = useCallback(async () => {
     try {
@@ -106,20 +112,27 @@ export default function App() {
     setSimulating(true);
     try {
       await simulateLoad(10000);
+      showToast('10,000 metrics simulated successfully!');
       await refreshSummary();
       await refreshResources();
       if (selectedResource) await refreshResourceData(selectedResource);
-    } catch {} finally {
+    } catch {
+      showToast('Simulation failed', 'error');
+    } finally {
       setSimulating(false);
     }
   };
 
   const handleIngest = async (data: Parameters<typeof ingestMetric>[0]) => {
-    await ingestMetric(data);
-    await refreshSummary();
-    await refreshResources();
-    if (selectedResource === data.resourceId) {
-      await refreshResourceData(selectedResource);
+    try {
+      await ingestMetric(data);
+      showToast(`Metric ingested for ${data.resourceId} (CPU: ${data.cpuUtilization}%, Mem: ${data.memoryUtilization}%)`);
+      await refreshSummary();
+      await refreshResources();
+      setSelectedResource(data.resourceId);
+      await refreshResourceData(data.resourceId);
+    } catch {
+      showToast('Failed to ingest metric', 'error');
     }
   };
 
@@ -131,6 +144,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50">
+      {toast && (
+        <div className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-lg shadow-lg text-sm font-medium transition-all ${
+          toast.type === 'success' ? 'bg-green-600 text-white' : 'bg-red-600 text-white'
+        }`}>
+          {toast.message}
+        </div>
+      )}
+
       <header className="bg-white border-b border-slate-200 shadow-sm">
         <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
           <div>
@@ -182,11 +203,11 @@ export default function App() {
                 Select Resource
               </label>
               <select
-                value={selectedResource}
+                value={selectedResource || ''}
                 onChange={(e) => setSelectedResource(e.target.value)}
                 className="block w-full max-w-xs border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white shadow-sm focus:outline-none focus:ring-2 focus:ring-slate-400"
               >
-                {resources.length === 0 && <option value="">No resources available</option>}
+                <option value="">Select a resource</option>
                 {resources.map((r) => (
                   <option key={r} value={r}>{r}</option>
                 ))}
