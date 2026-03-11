@@ -1,0 +1,9 @@
+node_modules/
+target/
+dist/
+*.class
+*.jar
+.idea/
+*.iml
+.mvn/
+.env
